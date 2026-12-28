@@ -13,11 +13,11 @@ It runs on a normal C64, PAL or NTSC, with nothing extra needed. An Ultimate 64 
 3. Load and run it:
 
 ```
-LOAD"*",8,1
+LOAD"MATRIX RAIN",8
 RUN
 ```
 
-Press `H` for the list of keys. Any key that is not in the list takes you back to BASIC; type `RUN` to start again.
+Press `F1` for the list of keys. Any key that is not in the list takes you back to BASIC; type `RUN` to start again.
 
 ## Keys
 
@@ -29,11 +29,12 @@ Press `H` for the list of keys. Any key that is not in the list takes you back t
 | `SPACE` | Pause |
 | `T` | Enter a hidden text |
 | `K` | Clock on or off |
-| `U` `M` | Clock one hour or one minute ahead |
+| `H` `M` | Clock one hour or one minute ahead |
 | `L` | Commodore logo: white, Commodore colours, rainbow, off |
 | `S` | Sound on or off |
 | `2` | Second SID on or off |
-| `H` | Help |
+| `F1` | Help |
+| `F7` | Save the settings to disk |
 | Any other key | Quit to BASIC |
 
 The clock and the logo share the same place, so turning one on turns the other off.
@@ -48,7 +49,9 @@ Now and then a message falls down the screen as part of the rain. It starts as "
 
 ## Clock
 
-The clock starts at 12:00. Set it with `U` and `M`.
+The clock starts at 12:00. Set it with `H` (hour) and `M` (minute).
+
+Every minute the clock moves to another place on the screen. It always stays at least two characters away from every edge.
 
 On an Ultimate with the **Command Interface** enabled in the menu, the clock takes the time from the Ultimate and checks it again every 10 minutes.
 
@@ -56,15 +59,11 @@ On an Ultimate with the **Command Interface** enabled in the menu, the clock tak
 
 The program looks for a second SID at `$D420` when it starts. On an Ultimate 64, set the second SID to that address in the menu. For stereo, pan one SID to the left and the other to the right. Without a second SID, only the first one plays and `2` does nothing.
 
-## Keeping your settings
+## Saving your settings
 
-Settings stay in memory when you quit and `RUN` again. To keep them for good, quit and save the program under a new name:
+Press `F7` to save the settings to the disk. The rain stands still for a moment, with "SAVING" on the screen. The next time you start the program from that disk, it uses your settings again.
 
-```
-SAVE"MY RAIN",8
-```
-
-This keeps the colour, speed, density, hidden text, sound, clock and logo settings, but not the time.
+This saves the colour, speed, density, hidden text, clock, logo and sound settings, but not the time. They go into a small file, `MATRIX.CFG`, next to the program; delete it to go back to the defaults. The D64 must be mounted writable, otherwise you will see "SAVE FAILED".
 
 ## Building from source
 

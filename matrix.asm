@@ -12,9 +12,9 @@
 ;     is a single ORA/EOR on the cell
 ;
 ;  Keys: C colour   + - speed   D density   SPACE pause
-;        T hidden text   K clock   U M hour/minute   S sound
+;        T hidden text   K clock   H M hour/minute   S sound
 ;        2 second SID on/off   L Commodore logo: white, colours, rainbow, off
-;        H help   any other key = quit
+;        F1 help   F7 save settings   any other key = quit
 ;
 ;  Screen code: bits 0-5 glyph (0-46 matrix, 47-62 hidden text,
 ;                               63 = empty)
@@ -23,19 +23,23 @@
 
 scr     = $0400
 col     = $d800
-charset = $3000             ; built during init
-glyphs  = $3800             ; 256 random glyph numbers
-zpsave  = $3900             ; copy of zero page
-speed   = $3a00             ; frames per step, per column
-kind1   = $3a28             ; 0 = bright drop, 32 = background
-kind2   = $3a50
-ncol    = $3a78             ; colour just behind the head, per column
-bcol    = $3aa0             ; colour of the rest, per column
-newn    = $3b00             ; new colours while recolouring
-newb    = $3b28
-edbuf   = $3b50             ; input field
-lglyph  = $2f00             ; glyphs of the logo cells
-clkcode = $3c00             ; generated drawing code for the clock (1 KB)
+charset = $3800             ; built during init
+glyphs  = $4400             ; 256 random glyph numbers
+zpsave  = $4500             ; copy of zero page
+speed   = $4600             ; frames per step, per column
+kind1   = $4628             ; 0 = bright drop, 32 = background
+kind2   = $4650
+ncol    = $4678             ; colour just behind the head, per column
+bcol    = $46a0             ; colour of the rest, per column
+newn    = $4700             ; new colours while recolouring
+newb    = $4728
+edbuf   = $4750             ; input field
+clkcode = $4800             ; generated drawing code for the clock (1 KB)
+
+lglyph  = $4000             ; glyphs of the logo cells
+zpcopy  = $4100             ; our zero page while the KERNAL uses the disk
+cfgbuf  = $4200             ; settings file
+boxsav  = $4300             ; screen and colours under the message box
 
 tmark   = $02fc             ; "clock is running" + offset from TOD; survives
 toffs   = $02fe             ;  RUN, but is cleared by a reset
@@ -92,9 +96,13 @@ nb      = nn+1
 ; ============================================================
         * = $0801
         .word nextln, 2026
-        .null $9e, format("%d", start)
+        .null $9e, format("%d", boot)
 nextln  .word 0
 
+boot    lda loaded              ; first RUN: get the settings from disk
+        bne start
+        inc loaded
+        jsr loadcfg
 start   sei
         cld
         ldx #2                  ; save zero page
@@ -210,7 +218,7 @@ start   sei
         dex
         bpl -
 
-        lda #$1c                ; screen $0400, charset $3000
+        lda #$1e                ; screen $0400, charset $3800
         sta $d018
         lda #$c8
         sta $d016
@@ -490,16 +498,20 @@ rowlo   .byte <(scr+range(ROWS)*40)
 rowhi   .byte >(scr+range(ROWS)*40)
 
 ; letters from the character ROM to glyph 47 and up
-msgfont lda #<(charset+NGLYPH*8)
-        sta ptr2
+msgfont ldy #<msgtext
+        ldx #>msgtext
         lda #>(charset+NGLYPH*8)
+fonttxt sty fontsrc+1           ; text X/Y to 16 glyphs, page A
+        stx fontsrc+2
         sta ptr2+1
+        lda #<(charset+NGLYPH*8)
+        sta ptr2
         lda #$33                ; character ROM visible (IRQs are off)
         sta $01
         ldx #0
 -       lda #$d0/8              ; ptr = $d000 + code*8
         sta ptr+1
-        lda msgtext,x
+fontsrc lda msgtext,x
         asl
         rol ptr+1
         asl
@@ -575,17 +587,17 @@ kquit   lda #0
         rts
 
 ;             C       D       T       +       -       SPACE   K
-;             U       M       S       H
+;             H       M       S       F1
 ;             shift-L shift-R CTRL    C=
-keyrow  .byte $7f,    $df       ; 2, L
+keyrow  .byte $7f,    $df,    $fe ; 2, L, F7
         .byte $fb,    $fb,    $fb,    $df,    $df,    $7f,    $ef
-        .byte $f7,    $ef,    $fd,    $f7
+        .byte $f7,    $ef,    $fd,    $fe
         .byte $fd,    $bf,    $7f,    $7f
-keybit  .byte $08,    $04
+keybit  .byte $08,    $04,    $08
         .byte $10,    $04,    $40,    $01,    $08,    $10,    $20
-        .byte $40,    $10,    $20,    $20
+        .byte $20,    $10,    $20,    $10
         .byte $80,    $10,    $04,    $20
-keys    = (ksid2, klogo, kcolor, kdens, ktext, kfast, kslow, kpause, kclock, khour, kmin, ksound, khelp, kmod, kmod, kmod, kmod)
+keys    = (ksid2, klogo, ksave, kcolor, kdens, ktext, kfast, kslow, kpause, kclock, khour, kmin, ksound, khelp, kmod, kmod, kmod, kmod)
 keylo   .byte <(keys-1)
 keyhi   .byte >(keys-1)
 NKEYS   = keylo-keybit
@@ -778,10 +790,16 @@ msgspd  .byte 10,7,5,4,3
 ;  the 12-hour quirk of the CIA never matters.
 ;  If the Ultimate's Command Interface is enabled, the clock is
 ;  synced to it, and again every 10 minutes.
+;  Every minute the clock jumps to another place, never closer than
+;  CLKEDGE cells to the edge of the screen.
 ; ============================================================
-CLKX    = 7
-CLKY    = 9
 CLKW    = 26
+CLKH    = 7
+CLKX0   = (COLS-CLKW)/2     ; first position: the middle
+CLKY0   = (ROWS-CLKH)/2
+CLKEDGE = 2
+CLKNX   = COLS-CLKW-2*CLKEDGE+1 ; number of positions, at most 16
+CLKNY   = ROWS-CLKH-2*CLKEDGE+1
 UCI     = $df1c
 
 clock   lda clkon
@@ -804,8 +822,12 @@ clkdraw lda #WHITE
         jmp clkcode
 clkrts  rts
 
-newmin  sta lastmin
-        dec synccnt
+newmin  ldx lastmin             ; $ff = just switched on or set by hand:
+        sta lastmin             ; stay in place
+        inx
+        beq +
+        jsr clkmove
++       dec synccnt
         bne +
         lda #10
         sta synccnt
@@ -813,6 +835,54 @@ newmin  sta lastmin
 +       jsr clkwipe
         jsr clkbuild
         jmp clkdraw
+
+; choose another place, but not on top of a passing hidden text
+clkmove ldx #40                 ; number of tries
+-       dex
+        beq ++
+        jsr rng
+        and #15
+        cmp #CLKNX
+        bcs -
+        adc #CLKEDGE            ; carry = 0
+        sta tmp
+        cmp msgcol              ; left of the text column?
+        beq -
+        bcs +
+        adc #CLKW
+        cmp msgcol
+        beq +
+        bcs -
++       lda rlo
+        and #15
+        cmp #CLKNY
+        bcs -
+        adc #CLKEDGE
+        cmp clky                ; always another row
+        beq -
+        sta clky
+        sta boxy0
+        clc
+        adc #CLKH
+        sta clky+1
+        sta boxy1
+        lda tmp
+        sta clkx
+        sta boxx0
+        clc
+        adc #CLKW
+        sta clkx+1
+        sta boxx1
+
+tintbox ldx boxx0               ; heads that are already in the box
+-       ldy h1,x
+        jsr tint
+        ldy h2,x
+        jsr tint
+        inx
+        cpx boxx1
+        bne -
++       rts
 
 ; ptr2 = clkcode + A*8, A < 128  (most cells: 08:08 = 126)
 celptr  ora #<(clkcode/8)
@@ -893,13 +963,19 @@ clkbuild
 +       lda tlo
         pha
         tya
-        ldy #CLKX
+        ldy clkx
         jsr two
-        ldy #CLKX+12            ; colon
+        lda clkx                ; colon
+        clc
+        adc #12
+        tay
         ldx #10
         jsr digit
+        lda clkx
+        clc
+        adc #15
+        tay
         pla
-        ldy #CLKX+15
         jsr two
         lda clkn
         jsr celptr
@@ -930,7 +1006,7 @@ digit   sty tmp                 ; digit X at column tmp, preserves Y
         sec
         sbc times1,x            ; X*7
         tax
-        lda #CLKY
+        lda clky
         sta row
 -       lda digits,x
         sta dbits
@@ -944,7 +1020,7 @@ digit   sty tmp                 ; digit X at column tmp, preserves Y
         inx
         inc row
         lda row
-        cmp #CLKY+7
+        cmp clky+1
         bne --
         ldy tmp
         rts
@@ -1232,6 +1308,7 @@ initover
         dex
         dey
         bpl -
+        jsr tintbox
         lda logomode
         beq +
         ldx #0                  ; fill the logo with glyphs
@@ -1247,7 +1324,9 @@ boxx0   .byte 0                 ; columns and rows, end is exclusive
 boxx1   .byte 0
 boxy0   .byte 0
 boxy1   .byte 0
-boxes   .byte CLKX, CLKX+CLKW, CLKY, CLKY+7
+boxes
+clkx    .byte CLKX0, CLKX0+CLKW   ; changes every minute
+clky    .byte CLKY0, CLKY0+CLKH
         .byte LOGOX, LOGOX+LOGOW, LOGOY, LOGOY+LOGOH
 
 drawover
@@ -1608,8 +1687,7 @@ findsid lda #0
 +       sta sid2
         rts
 
-; --- settings: kept when you RUN again, and written to disk
-;     with SAVE"NAME",8 from BASIC
+; --- settings: kept when you RUN again, and written to disk by F7
 palno   .byte 0
 clkon   .byte 0
 logomode .byte 0                ; 0 off, 1 white, 2 Commodore, 3 rainbow
@@ -1681,15 +1759,15 @@ hrowlo  .byte <(scr+(range(HLPN)*2)*40+7)
 hrowhi  .byte >(scr+(range(HLPN)*2)*40+7)
 hlptxt  .text "matrix rain - keys        "
         .text "c       colour            "
-        .text "+ -     speed             "
-        .text "d       density           "
+        .text "+ - d   speed / density   "
         .text "space   pause             "
         .text "t       hidden text       "
         .text "k       clock on/off      "
-        .text "u m     hour/minute ahead "
+        .text "h m     hour/minute ahead "
         .text "l       commodore logo    "
         .text "s 2     sound / second sid"
-        .text "h       this help         "
+        .text "f1      this help         "
+        .text "f7      save settings     "
         .text "any other key = quit      "
         .text "press a key               "
 
@@ -1780,11 +1858,238 @@ edok    stx msglen
 edend   jmp start               ; rebuild everything
 
 edlen   .byte 0
+loaded  .byte 0
 txt1      .text "  hidden text (max 16)  "
 txt2      .text "return = ok     empty = off"
 txt3      .text "del = erase     stop = back"
 txt4
         .enc "none"
+
+; ============================================================
+;  F7: save the settings to disk, as a small file next to the
+;  program. The rain stands still with a message on top of it.
+; ============================================================
+BOXW    = MSGMAX+2
+BOXPOS  = 11*40+11
+BOXCODE = $c0+NGLYPH            ; letters go into the 25% copies of the
+                                ; hidden text glyphs, which rarely show
+ksave   ldx #BOXW-1             ; keep what is under the box
+-       .for r in range(3)
+        lda scr+BOXPOS+r*40,x
+        sta boxsav+r*BOXW,x
+        lda col+BOXPOS+r*40,x
+        sta boxsav+(3+r)*BOXW,x
+        lda #EMPTY
+        sta scr+BOXPOS+r*40,x
+        .endfor
+        dex
+        bpl -
+        ldx #MSGMAX-1
+-       txa
+        clc
+        adc #BOXCODE
+        sta scr+BOXPOS+41,x
+        lda #WHITE
+        sta col+BOXPOS+41,x
+        dex
+        bpl -
+        ldy #<txsave
+        ldx #>txsave
+        jsr boxtext
+
+        ldx #2                  ; give the KERNAL its zero page back
+-       lda 0,x
+        sta zpcopy,x
+        lda zpsave,x
+        sta 0,x
+        inx
+        bne -
+        jsr savecfg
+        php                     ; carry = failed
+        sei
+        ldx #0
+        stx $dc00               ; select all keyboard rows again
+        pla
+        tay
+        ldx #2
+-       lda zpcopy,x
+        sta 0,x
+        inx
+        bne -
+        ldx #50                 ; show the message for a second
+        tya
+        lsr
+        bcc +
+        ldy #<txfail
+        ldx #>txfail
+        jsr boxtext
+        ldx #150                ; an error for three seconds
++
+-       lda #RLINE
+-       cmp $d012
+        bne -
+-       cmp $d012
+        beq -
+        dex
+        bne ---
+
+        ldx #BOXW-1             ; everything back as it was
+-       .for r in range(3)
+        lda boxsav+r*BOXW,x
+        sta scr+BOXPOS+r*40,x
+        lda boxsav+(3+r)*BOXW,x
+        sta col+BOXPOS+r*40,x
+        .endfor
+        dex
+        bpl -
+        ldx #MSGMAX*8-1
+-       txa
+        and #7
+        tay
+        lda charset+NGLYPH*8,x
+        and mask3,y
+        sta charset+$600+NGLYPH*8,x
+        dex
+        bpl -
+        jmp docols
+
+boxtext lda #>(charset+$600+NGLYPH*8)
+        jmp fonttxt
+
+        .enc "screen"
+txsave  .text "     saving     "
+txfail  .text "  save failed   "
+        .enc "none"
+
+; --- file: 2 bytes id, the settings, checksum --------------------
+CFGN    = msgtext+MSGMAX-palno
+CFGID   = $314d
+
+savecfg ldx #CFGN-1
+-       lda palno,x
+        sta cfgbuf+2,x
+        dex
+        bpl -
+        lda #<CFGID
+        sta cfgbuf
+        lda #>CFGID
+        sta cfgbuf+1
+        jsr cfgsum
+        sta cfgbuf+2+CFGN
+        jsr setdev
+        bcs savend
+        lda #cfgend-cfgdel      ; replace the old file
+        ldx #<cfgdel
+        ldy #>cfgdel
+        jsr command
+        jsr cfgfile
+        lda #<cfgbuf
+        sta $fb
+        lda #>cfgbuf
+        sta $fc
+        lda #$fb
+        ldx #<(cfgbuf+3+CFGN)
+        ldy #>(cfgbuf+3+CFGN)
+        jsr $ffd8
+        bcs +
+        lda #0
+        jsr command             ; what does the drive say?
+        cmp #"0"
+        beq cfgok
+        sec
++
+savend  rts
+cfgok   clc
+        rts
+
+loadcfg jsr setdev
+        bcs nodrv
+        jsr cfgfile
+        lda #0
+        ldx #<cfgbuf
+        ldy #>cfgbuf
+        jsr $ffd5
+        lda #0
+        bcs command             ; no file: read the error, so that the
+        jsr cfgsum              ; drive stops blinking
+        cmp cfgbuf+2+CFGN
+        bne +
+        lda cfgbuf
+        cmp #<CFGID
+        bne +
+        lda cfgbuf+1
+        cmp #>CFGID
+        bne +
+        ldx #CFGN-1
+-       lda cfgbuf+2,x
+        sta palno,x
+        dex
+        bpl -
++       rts
+
+cfgsum  lda #$a5
+        ldx #CFGN-1
+-       clc
+        adc cfgbuf+2,x
+        dex
+        bpl -
+        rts
+
+setdev  lda $ba                 ; the drive we were loaded from
+        cmp #8
+        bcs +
+        lda #8
+        sta $ba
++       lda #0                  ; no KERNAL messages
+        sta $90
+        jsr $ff90
+        lda $ba                 ; is there a drive at all? The KERNAL
+        jsr $ffb1               ; would wait forever for its status
+        jsr $ffae
+        lda $90
+        asl                     ; carry = no drive
+nodrv   rts
+
+cfgfile lda #cfgend-cfgname
+        ldx #<cfgname
+        ldy #>cfgname
+        jsr $ffbd
+        lda #1
+        ldx $ba
+        ldy #0
+        jmp $ffba
+
+; send a command (length A), return the first character of the status
+command jsr $ffbd
+        lda #15
+        ldx $ba
+        tay
+        jsr $ffba
+        jsr $ffc0
+        lda #"?"
+        bcs cmdend
+        ldx #15
+        jsr $ffc6
+        lda #"?"
+        bcs cmdend
+        jsr $ffcf
+        pha
+-       jsr $ffb7
+        bne +
+        jsr $ffcf
+        cmp #13
+        bne -
++       pla
+cmdend  pha
+        jsr $ffcc
+        lda #15
+        jsr $ffc3
+        pla
+        rts
+
+cfgdel  .text "s0:"
+cfgname .text "matrix.cfg"
+cfgend
 
 ; ============================================================
 ;  back to BASIC
@@ -1941,4 +2246,4 @@ mask3   .byte $22,$88,$10,$44,$02,$90,$24,$41
 glyphdata
         .include "glyphs.asm"
 
-        .cerror * > lglyph, "program too big"
+        .cerror * > charset, "program too big"
