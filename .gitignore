@@ -1,0 +1,12 @@
+# made by build.sh
+*.prg
+*.d64
+glyphs.asm
+dither.asm
+logo.bin
+
+# secrets and local files
+.env*
+*.pem
+*.key
+__pycache__/
