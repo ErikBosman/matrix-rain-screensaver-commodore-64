@@ -1,6 +1,7 @@
 # made by build.sh
 *.prg
 *.d64
+!/matrix-rain.d64
 glyphs.asm
 dither.asm
 logo.bin
